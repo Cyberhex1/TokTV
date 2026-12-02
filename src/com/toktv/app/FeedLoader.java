@@ -308,14 +308,14 @@ public final class FeedLoader {
 
     /**
      * Keeps the last answer for each list, so the next launch shows the lists instantly (marked
-     * with how old they are) while fresh ones load. A copy also goes to the app's external files
-     * folder (feed-*.json), readable over adb, to see what TikTok sends.
+     * with how old they are) while fresh ones load. Kept in the app's private storage only.
      */
     private static void saveBody(android.content.Context c, int kind, String body) {
         write(new java.io.File(dir(c), KIND_NAMES[kind] + ".json"), body);
+        // 2.7 also left debug copies in the shared storage folder: remove them.
         try {
             java.io.File ext = c.getExternalFilesDir(null);
-            if (ext != null) write(new java.io.File(ext, "feed-" + KIND_NAMES[kind] + ".json"), body);
+            if (ext != null) new java.io.File(ext, "feed-" + KIND_NAMES[kind] + ".json").delete();
         } catch (Exception ignored) { }
     }
 
