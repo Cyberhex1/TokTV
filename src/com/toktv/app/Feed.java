@@ -155,6 +155,15 @@ public final class Feed {
             if (r.hls == null && su.optString("hls_pull_url", "").startsWith("http")) r.hls = su.optString("hls_pull_url");
         }
         findFollowedGuests(room, r, 0);
+        if (!r.followedGuests.isEmpty()) {
+            // Someone you follow is in this LIVE as a guest: say so on the card.
+            StringBuilder w = new StringBuilder("With ");
+            for (int i = 0; i < r.followedGuests.size(); i++) {
+                if (i > 0) w.append(", ");
+                w.append(r.followedGuests.get(i)[1]);
+            }
+            r.title = w + (r.title.length() > 0 ? " · " + r.title : "");
+        }
         return r;
     }
 
