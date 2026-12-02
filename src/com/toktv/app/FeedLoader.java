@@ -36,7 +36,8 @@ public final class FeedLoader {
     }
 
     private static final long TIMEOUT_MS = 45000;
-    private static final long WAIT_FOR_SUGGESTED_MS = 12000;
+    private static final long WAIT_FOR_SUGGESTED_MS = 5000;
+    private static final String[] KIND_NAMES = {"following", "suggested", "gaming"};
 
     private final Activity host;
     private final ViewGroup parent;
@@ -57,7 +58,37 @@ public final class FeedLoader {
         return c != null && c.contains("sessionid=");
     }
 
+    /**
+     * Fast path first: ask TikTok's LIVE feed directly with the requests the page made last time
+     * (about a second). Only if that doesn't work, load the hidden page (the slow, 10-40 s way).
+     */
     public void start() {
+        final android.content.Context app = host.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Feed.Room>[] got = direct(app);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (done) return;
+                        if (got != null) {
+                            android.util.Log.i("TokTV", "feed: direct refresh worked");
+                            follow = got[0];
+                            sugg = got[1];
+                            gaming = got[2];
+                            finish();
+                        } else {
+                            android.util.Log.i("TokTV", "feed: direct refresh unavailable, loading page");
+                            startPage();
+                        }
+                    }
+                });
+            }
+        }, "feed-direct").start();
+    }
+
+    private void startPage() {
         web = new WebView(host);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -131,10 +162,17 @@ public final class FeedLoader {
         if (url.contains("/webcast/feed/")) {
             int ci = url.indexOf("channel_id=");
             android.util.Log.i("TokTV", "feed request " + (ci >= 0 ? url.substring(ci, Math.min(url.length(), ci + 20)) : "?"));
-            if (url.contains("channel_id=42&") || url.endsWith("channel_id=42")) return proxyFeed(r, 0);
-            if (url.contains("channel_id=87&") || url.endsWith("channel_id=87")) return proxyFeed(r, 1);
-            if (url.contains("channel_id=1111006&") || url.endsWith("channel_id=1111006")) return proxyFeed(r, 2);
-            return empty();
+            int kind = -1;
+            if (url.contains("channel_id=42&") || url.endsWith("channel_id=42")) kind = 0;
+            else if (url.contains("channel_id=87&") || url.endsWith("channel_id=87")) kind = 1;
+            else if (url.contains("channel_id=1111006&") || url.endsWith("channel_id=1111006")) kind = 2;
+            if (kind < 0) return empty();
+            // Only the first page of each list is replayed later (not "load more" pages).
+            if (!saved[kind]) {
+                saved[kind] = true;
+                saveRequest(this.host.getApplicationContext(), kind, url, r.getRequestHeaders());
+            }
+            return proxyFeed(r, kind);
         }
         if (isHeavy(host, url)) return empty();
         return null;
@@ -154,10 +192,13 @@ public final class FeedLoader {
         return MainActivity.isBlocked(host);
     }
 
+    private final boolean[] saved = new boolean[3];
+
     private WebResourceResponse proxyFeed(WebResourceRequest r, final int kind) {
         String[] body = new String[1];
         WebResourceResponse resp = proxy(r, body);
         final List<Feed.Room> rooms = body[0] == null ? null : Feed.parse(body[0]);
+        if (rooms != null) saveBody(host.getApplicationContext(), kind, body[0]);
         ui.post(new Runnable() {
             @Override
             public void run() { onList(kind, rooms); }
@@ -220,6 +261,136 @@ public final class FeedLoader {
             ui.removeCallbacks(finishRunnable);
             ui.postDelayed(finishRunnable, WAIT_FOR_SUGGESTED_MS);
         }
+    }
+
+    // ---------------------------------------------------------------- Saved lists and requests
+
+    private static java.io.File dir(android.content.Context c) {
+        java.io.File d = new java.io.File(c.getFilesDir(), "feed");
+        d.mkdirs();
+        return d;
+    }
+
+    private static void write(java.io.File f, String text) {
+        try {
+            java.io.File tmp = new java.io.File(f.getPath() + ".tmp");
+            java.io.FileOutputStream o = new java.io.FileOutputStream(tmp);
+            o.write(text.getBytes("UTF-8"));
+            o.close();
+            tmp.renameTo(f);
+        } catch (Exception ignored) { }
+    }
+
+    private static String read(java.io.File f) {
+        try {
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close();
+            return new String(out.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void saveRequest(android.content.Context c, int kind, String url, Map<String, String> headers) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("url", url);
+            org.json.JSONObject h = new org.json.JSONObject();
+            for (Map.Entry<String, String> e : headers.entrySet()) h.put(e.getKey(), e.getValue());
+            o.put("headers", h);
+            write(new java.io.File(dir(c), KIND_NAMES[kind] + ".req"), o.toString());
+        } catch (Exception ignored) { }
+    }
+
+    /**
+     * Keeps the last answer for each list, so the next launch shows the lists instantly (marked
+     * with how old they are) while fresh ones load. A copy also goes to the app's external files
+     * folder (feed-*.json), readable over adb, to see what TikTok sends.
+     */
+    private static void saveBody(android.content.Context c, int kind, String body) {
+        write(new java.io.File(dir(c), KIND_NAMES[kind] + ".json"), body);
+        try {
+            java.io.File ext = c.getExternalFilesDir(null);
+            if (ext != null) write(new java.io.File(ext, "feed-" + KIND_NAMES[kind] + ".json"), body);
+        } catch (Exception ignored) { }
+    }
+
+    /** Puts the last saved lists into Feed (with their real age). Returns false if there were none. */
+    public static boolean loadSaved(android.content.Context c) {
+        java.io.File f0 = new java.io.File(dir(c), "following.json");
+        if (!f0.exists()) return false;
+        List<Feed.Room>[] l = parseAll(read(f0), read(new java.io.File(dir(c), "suggested.json")),
+                read(new java.io.File(dir(c), "gaming.json")));
+        if (l[0] == null) return false;
+        Feed.set(l[0], l[1], l[2]);
+        Feed.updatedAt = f0.lastModified();
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Feed.Room>[] parseAll(String a, String b, String g) {
+        return new List[]{a == null ? null : Feed.parse(a), b == null ? null : Feed.parse(b), g == null ? null : Feed.parse(g)};
+    }
+
+    /** Replays the saved requests with today's cookies. Null if Following can't be fetched this way. */
+    @SuppressWarnings("unchecked")
+    private static List<Feed.Room>[] direct(android.content.Context c) {
+        if (!loggedIn()) return null;
+        List<Feed.Room>[] out = new List[3];
+        String[] bodies = new String[3];
+        for (int k = 0; k < 3; k++) {
+            String req = read(new java.io.File(dir(c), KIND_NAMES[k] + ".req"));
+            if (req == null) { if (k == 0) return null; continue; }
+            try {
+                org.json.JSONObject o = new org.json.JSONObject(req);
+                String url = o.getString("url");
+                HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+                con.setConnectTimeout(6000);
+                con.setReadTimeout(8000);
+                org.json.JSONObject h = o.optJSONObject("headers");
+                if (h != null) {
+                    java.util.Iterator<String> it = h.keys();
+                    while (it.hasNext()) {
+                        String key = it.next();
+                        if (key.equalsIgnoreCase("Accept-Encoding")) continue;
+                        con.setRequestProperty(key, h.optString(key));
+                    }
+                }
+                con.setRequestProperty("User-Agent", Prefs.DESKTOP_UA);
+                con.setRequestProperty("Origin", "https://www.tiktok.com");
+                con.setRequestProperty("Referer", "https://www.tiktok.com/live");
+                String cookies = CookieManager.getInstance().getCookie(url);
+                if (cookies != null) con.setRequestProperty("Cookie", cookies);
+                if (con.getResponseCode() != 200) { con.disconnect(); if (k == 0) return null; continue; }
+                InputStream in = con.getInputStream();
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                in.close();
+                con.disconnect();
+                String body = new String(bo.toByteArray(), "UTF-8");
+                org.json.JSONObject j = new org.json.JSONObject(body);
+                // A refused replay comes back with a non-zero status_code or without data.
+                if (j.optInt("status_code", -1) != 0 || j.optJSONArray("data") == null) {
+                    android.util.Log.i("TokTV", "feed direct " + KIND_NAMES[k] + ": refused (status " + j.optInt("status_code", -1) + ")");
+                    if (k == 0) return null;
+                    continue;
+                }
+                out[k] = Feed.parse(body);
+                bodies[k] = body;
+            } catch (Exception e) {
+                android.util.Log.i("TokTV", "feed direct " + KIND_NAMES[k] + ": " + e);
+                if (k == 0) return null;
+            }
+        }
+        if (out[0] == null) return null;
+        for (int k = 0; k < 3; k++) if (bodies[k] != null) saveBody(c, k, bodies[k]);
+        return out;
     }
 
     static WebResourceResponse empty() {

@@ -16,6 +16,10 @@ public final class Feed {
         public long followers;
         public final long at = System.currentTimeMillis();
         public long viewers;
+        /** Set when this card is for someone you follow who is a guest in another creator's LIVE. */
+        public String guestUser, guestNick;
+        /** Followed people found in this room's guest seats (from the room data, when TikTok sends it). */
+        public final List<String[]> followedGuests = new ArrayList<>();
     }
 
     public static final List<Room> following = new ArrayList<>();
@@ -42,6 +46,33 @@ public final class Feed {
             following.clear();
             following.addAll(follow);
         }
+        // Someone you follow is a guest in a LIVE that showed up in another list: list that LIVE in
+        // Following too, under the guest's name (watching opens the host's LIVE).
+        if (follow != null || sugg != null || games != null) {
+            List<Room> pool = new ArrayList<>();
+            if (follow != null) pool.addAll(follow);
+            if (sugg != null) pool.addAll(sugg);
+            if (games != null) pool.addAll(games);
+            for (Room host : pool) {
+                if (host.guestUser != null) continue;
+                for (String[] g : host.followedGuests) {
+                    if (contains(following, g[0]) || containsGuestRoom(following, host.user)) continue;
+                    Room r = new Room();
+                    r.user = host.user;
+                    r.nick = g[1];
+                    r.guestUser = g[0];
+                    r.guestNick = g[1];
+                    r.title = "Guest in " + host.nick + "'s LIVE";
+                    r.avatar = g[2] != null ? g[2] : host.avatar;
+                    r.cover = host.cover;
+                    r.roomId = host.roomId;
+                    r.streamData = host.streamData;
+                    r.hls = host.hls;
+                    r.viewers = host.viewers;
+                    following.add(r);
+                }
+            }
+        }
         if (sugg != null) {
             suggested.clear();
             // Don't repeat people already in Following.
@@ -56,6 +87,11 @@ public final class Feed {
         for (Room r : suggested) byUser.put(r.user.toLowerCase(), r);
         for (Room r : following) byUser.put(r.user.toLowerCase(), r);
         updatedAt = System.currentTimeMillis();
+    }
+
+    private static boolean containsGuestRoom(List<Room> l, String host) {
+        for (Room r : l) if (r.user.equalsIgnoreCase(host)) return true;
+        return false;
     }
 
     private static boolean contains(List<Room> l, String user) {
@@ -118,7 +154,40 @@ public final class Feed {
             }
             if (r.hls == null && su.optString("hls_pull_url", "").startsWith("http")) r.hls = su.optString("hls_pull_url");
         }
+        findFollowedGuests(room, r, 0);
         return r;
+    }
+
+    /**
+     * Looks through a room for other users (guest seats, co-hosts, battle opponents) that the
+     * logged-in viewer follows: TikTok marks those with follow_info.follow_status 1 (following)
+     * or 2 (friends). The room's owner and the stream data are skipped.
+     */
+    private static void findFollowedGuests(Object o, Room r, int depth) {
+        if (depth > 8 || o == null) return;
+        if (o instanceof JSONArray) {
+            JSONArray a = (JSONArray) o;
+            for (int i = 0; i < a.length() && i < 60; i++) findFollowedGuests(a.opt(i), r, depth + 1);
+            return;
+        }
+        if (!(o instanceof JSONObject)) return;
+        JSONObject j = (JSONObject) o;
+        String id = j.optString("display_id", "");
+        if (id.length() > 0 && !id.equalsIgnoreCase(r.user)) {
+            JSONObject fi = j.optJSONObject("follow_info");
+            int st = fi == null ? 0 : fi.optInt("follow_status", 0);
+            if (st == 1 || st == 2) {
+                for (String[] g : r.followedGuests) if (g[0].equalsIgnoreCase(id)) return;
+                r.followedGuests.add(new String[]{id, j.optString("nickname", id), pickUrl(j.optJSONObject("avatar_thumb"))});
+            }
+            return;
+        }
+        java.util.Iterator<String> it = j.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (k.equals("owner") || k.equals("stream_url") || k.equals("cover") || k.equals("avatar_thumb")) continue;
+            findFollowedGuests(j.opt(k), r, depth + 1);
+        }
     }
 
     /** Makes rooms found elsewhere (search) playable by name without adding them to the lists. */

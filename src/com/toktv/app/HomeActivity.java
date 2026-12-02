@@ -113,6 +113,8 @@ public class HomeActivity extends Activity {
         if ("1".equals(prefs.get("remote_on", "0"))) RemoteServer.get(this).start();
         Updater.checkOnLaunch(this);
 
+        // Show the last lists straight away (with their age) while fresh ones load.
+        if (Feed.updatedAt == 0 && FeedLoader.loggedIn()) FeedLoader.loadSaved(this);
         render();
         if (!FeedLoader.loggedIn()) {
             spinner.setVisibility(View.GONE);

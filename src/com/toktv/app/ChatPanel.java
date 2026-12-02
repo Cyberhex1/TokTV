@@ -332,7 +332,8 @@ public class ChatPanel {
         if (!open || lines == null || got.isEmpty()) return;
         JSONArray arr = new JSONArray();
         for (ChatWire.Line l : got) {
-            if (sRoomId != 0 ? l.roomId != sRoomId : (sLeftRoomId != 0 && l.roomId == sLeftRoomId)) continue;
+            // Some messages carry no room id (0): keep those rather than dropping them.
+            if (l.roomId != 0 && (sRoomId != 0 ? l.roomId != sRoomId : l.roomId == sLeftRoomId)) continue;
             if (l.msgId != 0) {
                 if (!wireIds.add(l.msgId)) continue;
                 wireIdOrder.add(l.msgId);
@@ -411,6 +412,10 @@ public class ChatPanel {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                 String host = r.getUrl().getHost() == null ? "" : r.getUrl().getHost().toLowerCase();
+                if (r.isForMainFrame() && "GET".equalsIgnoreCase(r.getMethod()) && host.equals("www.tiktok.com")) {
+                    WebResourceResponse page = pageWithHook(r);
+                    if (page != null) return page;
+                }
                 if (notNeededForChat(host, r.getUrl().toString())) {
                     return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                 }
@@ -436,6 +441,59 @@ public class ChatPanel {
             }
         });
         return w;
+    }
+
+    private static final Pattern HEAD = Pattern.compile("<head[^>]*>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NONCE = Pattern.compile("<script[^>]*\\snonce=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Fetches the LIVE page itself and puts the websocket hook at the very top of it, so it is in
+     * place before any of TikTok's scripts run. (Injecting it from onPageStarted is a race: when
+     * TikTok's socket opens first, its frames are never seen and chat falls back to the page's
+     * slow, thinned-out chat list.) Null on any problem: the WebView then loads the page itself.
+     */
+    private static WebResourceResponse pageWithHook(WebResourceRequest r) {
+        java.net.HttpURLConnection c = null;
+        try {
+            String url = r.getUrl().toString();
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            for (java.util.Map.Entry<String, String> h : r.getRequestHeaders().entrySet()) {
+                if (h.getKey().equalsIgnoreCase("Accept-Encoding")) continue;
+                c.setRequestProperty(h.getKey(), h.getValue());
+            }
+            c.setRequestProperty("User-Agent", Prefs.DESKTOP_UA);
+            CookieManager cm = CookieManager.getInstance();
+            String cookies = cm.getCookie(url);
+            if (cookies != null) c.setRequestProperty("Cookie", cookies);
+            int code = c.getResponseCode();
+            java.util.List<String> set = c.getHeaderFields().get("Set-Cookie");
+            if (set == null) set = c.getHeaderFields().get("set-cookie");
+            if (set != null) for (String sc : set) cm.setCookie(url, sc);
+            String ctype = c.getContentType();
+            if (code != 200 || ctype == null || !ctype.toLowerCase().contains("text/html")) return null;
+            java.io.InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close();
+            String html = new String(out.toByteArray(), "UTF-8");
+            java.util.regex.Matcher m = HEAD.matcher(html);
+            if (!m.find()) return null;
+            java.util.regex.Matcher nm = NONCE.matcher(html);
+            String nonce = nm.find() ? " nonce=\"" + nm.group(1) + "\"" : "";
+            html = html.substring(0, m.end()) + "<script" + nonce + ">" + WS_HOOK + "</script>" + html.substring(m.end());
+            Log.i(TAG, "chat page loaded with the websocket hook first");
+            return new WebResourceResponse("text/html", "utf-8", 200, "OK", new java.util.HashMap<String, String>(),
+                    new ByteArrayInputStream(html.getBytes("UTF-8")));
+        } catch (Exception e) {
+            Log.i(TAG, "chat page hook: " + e);
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     private static final Pattern MEDIA = Pattern.compile(
