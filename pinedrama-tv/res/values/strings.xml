@@ -1,5 +1,4 @@
 <resources>
     <string name="app_name">PineDrama</string>
     <string name="service_name">PineDrama TV Remote</string>
-    <string name="service_desc">Lets the Fire TV remote control PineDrama: Down = next episode, Up = previous, OK = pause/play, Menu or hold OK = pointer.</string>
 </resources>

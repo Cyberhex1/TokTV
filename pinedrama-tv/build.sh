@@ -9,11 +9,11 @@ rm -rf "$OUT" && mkdir -p "$OUT"/{res,gen,classes}
 aapt2 compile --dir res -o "$OUT/res/compiled.zip"
 aapt2 link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
   --java "$OUT/gen" --min-sdk-version 24 --target-sdk-version 28 \
-  --version-code 1 --version-name 1.0 "$OUT/res/compiled.zip"
+  --version-code 2 --version-name 2.0 "$OUT/res/compiled.zip"
 
 javac -nowarn -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -classpath "$ANDROID_JAR" \
   -d "$OUT/classes" $(find src "$OUT/gen" -name '*.java') 2>&1 | grep -v "bootstrap class path\|^warning\|^1 warning\|options.*obsolete\|To suppress" || true
-test -n "$(find "$OUT/classes" -name RemoteService.class)"
+test -n "$(find "$OUT/classes" -name HelperService.class)"
 
 dalvik-exchange --dex --min-sdk-version=24 --output="$OUT/classes.dex" "$OUT/classes"
 (cd "$OUT" && zip -q -j unsigned.apk classes.dex)
