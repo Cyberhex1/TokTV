@@ -2,6 +2,7 @@ package com.pinetv.remote;
 
 import android.content.Context;
 import android.util.Base64;
+import android.util.Log;
 
 import java.io.DataInputStream;
 import java.io.File;
@@ -87,11 +88,13 @@ public class Adb {
         sock.setTcpNoDelay(true);
         in = new DataInputStream(sock.getInputStream());
         out = sock.getOutputStream();
+        Log.i("PineTV", "socket open, sending CNXN");
         send(CNXN, VERSION, MAXDATA, "host::\0".getBytes("UTF-8"));
         KeyPair kp = keys();
         boolean sentSig = false;
         while (true) {
             Msg m = read();
+            Log.i("PineTV", "auth step got " + Integer.toHexString(m.cmd) + " arg0=" + m.arg0);
             if (m.cmd == CNXN) break;
             if (m.cmd != AUTH) continue;
             if (!sentSig) {

@@ -17,6 +17,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -39,7 +40,7 @@ public class HelperService extends Service {
     private WindowManager wm;
     private KeyView view;
     private WindowManager.LayoutParams lp;
-    private boolean pointer, suspended, adbOk, toldNoAdb, hintShown;
+    private boolean pointer, suspended, adbOk, toldNoAdb, toldErr, hintShown;
     private int px, py;
     private long okDownAt;
     private boolean okLong;
@@ -64,6 +65,7 @@ public class HelperService extends Service {
                 .setContentTitle("PineDrama remote is on")
                 .setSmallIcon(android.R.drawable.ic_media_play).build();
         startForeground(1, n);
+        Log.i("PineTV", "service created");
         work.post(connectTask);
         ui.post(poll);
     }
@@ -91,6 +93,7 @@ public class HelperService extends Service {
         public void run() {
             if (shell.ready()) return;
             adbOk = false;
+            Log.i("PineTV", "connecting to adb");
             try {
                 if (!new java.io.File(getFilesDir(), "adbkey").exists()) {
                     toast("On the TV prompt, tick \"Always allow\" and press OK so the remote can control PineDrama.");
@@ -99,13 +102,20 @@ public class HelperService extends Service {
                 shell.exec("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow;"
                         + "appops set " + getPackageName() + " GET_USAGE_STATS allow", 5000);
                 adbOk = true;
+                Log.i("PineTV", "adb connected");
             } catch (ConnectException e) {
+                Log.w("PineTV", "adb connect refused", e);
                 if (!toldNoAdb) {
                     toldNoAdb = true;
                     toast("PineDrama remote needs ADB debugging on: Settings > My Fire TV > Developer options.");
                 }
                 work.postDelayed(this, 10000);
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                Log.w("PineTV", "adb connect failed", e);
+                if (!toldErr) {
+                    toldErr = true;
+                    toast("PineDrama remote couldn't connect: " + e);
+                }
                 work.postDelayed(this, 5000);
             }
         }
