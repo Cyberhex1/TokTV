@@ -40,12 +40,15 @@ public class HelperService extends Service {
     private WindowManager wm;
     private KeyView view;
     private WindowManager.LayoutParams lp;
-    private boolean pointer, suspended, adbOk, toldNoAdb, toldErr, hintShown;
+    private boolean pointer, suspended, toldNoAdb, toldErr, toldBusy, hintShown;
+    private volatile boolean adbOk;
+    private volatile boolean connecting;
+    private long startedAt, awaySince;
     private int px, py;
     private long okDownAt;
     private boolean okLong;
     private final AtomicBoolean busy = new AtomicBoolean();
-    private String fg = "";
+    private volatile String fg = "";
     private long resumeAt;
 
     @Override
@@ -66,14 +69,16 @@ public class HelperService extends Service {
                 .setSmallIcon(android.R.drawable.ic_media_play).build();
         startForeground(1, n);
         Log.i("PineTV", "service created");
+        startedAt = SystemClock.uptimeMillis();
+        connecting = true;
         work.post(connectTask);
         ui.post(poll);
     }
 
     @Override
     public int onStartCommand(Intent i, int f, int id) {
-        if (!adbOk) {
-            work.removeCallbacks(connectTask);
+        if (!adbOk && !connecting) {
+            connecting = true;
             work.post(connectTask);
         }
         return START_STICKY;
@@ -93,6 +98,10 @@ public class HelperService extends Service {
         public void run() {
             if (shell.ready()) return;
             adbOk = false;
+            if (!TARGET.equals(fg) && SystemClock.uptimeMillis() > startedAt + 15000) {
+                connecting = false;
+                return;
+            }
             Log.i("PineTV", "connecting to adb");
             try {
                 if (!new java.io.File(getFilesDir(), "adbkey").exists()) {
@@ -102,6 +111,8 @@ public class HelperService extends Service {
                 shell.exec("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow;"
                         + "appops set " + getPackageName() + " GET_USAGE_STATS allow", 5000);
                 adbOk = true;
+                connecting = false;
+                toldBusy = false;
                 Log.i("PineTV", "adb connected");
             } catch (ConnectException e) {
                 Log.w("PineTV", "adb connect refused", e);
@@ -110,8 +121,18 @@ public class HelperService extends Service {
                     toast("PineDrama remote needs ADB debugging on: Settings > My Fire TV > Developer options.");
                 }
                 work.postDelayed(this, 10000);
+            } catch (java.io.EOFException e) {
+                // This adbd accepts one host at a time: someone else (like the PC) is connected.
+                Log.w("PineTV", "adbd busy with another host");
+                shell.disconnect();
+                if (!toldBusy) {
+                    toldBusy = true;
+                    toast("PineDrama remote is waiting: another device (like your PC) is connected to the TV's ADB.");
+                }
+                work.postDelayed(this, 30000);
             } catch (Throwable e) {
                 Log.w("PineTV", "adb connect failed", e);
+                shell.disconnect();
                 if (!toldErr) {
                     toldErr = true;
                     toast("PineDrama remote couldn't connect: " + e);
@@ -129,7 +150,6 @@ public class HelperService extends Service {
                 } catch (Exception e) {
                     shell.disconnect();
                     adbOk = false;
-                    work.post(connectTask);
                 }
             }
         });
@@ -145,7 +165,6 @@ public class HelperService extends Service {
                 } catch (Exception e) {
                     shell.disconnect();
                     adbOk = false;
-                    work.post(connectTask);
                 }
                 busy.set(false);
             }
@@ -157,6 +176,26 @@ public class HelperService extends Service {
     private final Runnable poll = new Runnable() {
         public void run() {
             fg = foreground();
+            long now = SystemClock.uptimeMillis();
+            if (TARGET.equals(fg)) {
+                awaySince = 0;
+                if (!adbOk && !connecting) {
+                    connecting = true;
+                    work.post(connectTask);
+                }
+            } else if (adbOk) {
+                // Let go of adb soon after PineDrama leaves, so the PC can use it again.
+                if (awaySince == 0) awaySince = now;
+                else if (now - awaySince > 20000) {
+                    adbOk = false;
+                    awaySince = 0;
+                    work.post(new Runnable() {
+                        public void run() {
+                            shell.disconnect();
+                        }
+                    });
+                }
+            }
             boolean want = adbOk && TARGET.equals(fg) && !suspended && SystemClock.uptimeMillis() >= resumeAt;
             if (want && view == null) addView();
             else if (!want && view != null && !suspended) removeView();
@@ -324,7 +363,6 @@ public class HelperService extends Service {
                 } catch (Exception e) {
                     shell.disconnect();
                     adbOk = false;
-                    work.post(connectTask);
                 }
             }
         });
