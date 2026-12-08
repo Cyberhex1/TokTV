@@ -42,6 +42,7 @@ public class HelperService extends Service {
     private WindowManager.LayoutParams lp;
     private boolean pointer, suspended, toldNoAdb, toldErr, toldBusy, hintShown;
     private volatile boolean adbOk;
+    private boolean shaped;
     private volatile boolean connecting;
     private long startedAt, awaySince;
     private int px, py;
@@ -87,6 +88,9 @@ public class HelperService extends Service {
     @Override
     public void onDestroy() {
         ui.removeCallbacksAndMessages(null);
+        if (shaped) {
+            try { shell.exec("wm size reset; wm density reset", 3000); } catch (Exception ignored) { }
+        }
         removeView();
         shell.disconnect();
         super.onDestroy();
@@ -110,6 +114,7 @@ public class HelperService extends Service {
                 shell.connect();
                 shell.exec("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow;"
                         + "appops set " + getPackageName() + " GET_USAGE_STATS allow", 5000);
+                if (!TARGET.equals(fg)) shell.exec("wm size reset; wm density reset", 3000);
                 adbOk = true;
                 connecting = false;
                 toldBusy = false;
@@ -179,11 +184,20 @@ public class HelperService extends Service {
             long now = SystemClock.uptimeMillis();
             if (TARGET.equals(fg)) {
                 awaySince = 0;
+                if (adbOk && !shaped) {
+                    shaped = true;
+                    // PineDrama is a phone app: give it a phone-shaped area with bars at the sides.
+                    HelperService.this.run("wm size 608x1080; wm density 240");
+                }
                 if (!adbOk && !connecting) {
                     connecting = true;
                     work.post(connectTask);
                 }
             } else if (adbOk) {
+                if (shaped) {
+                    shaped = false;
+                    HelperService.this.run("wm size reset; wm density reset");
+                }
                 // Let go of adb soon after PineDrama leaves, so the PC can use it again.
                 if (awaySince == 0) awaySince = now;
                 else if (now - awaySince > 20000) {
